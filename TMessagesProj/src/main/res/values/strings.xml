@@ -11694,6 +11694,11 @@
     <string name="WalletAddressCopiedBulletin">Address copied.</string>
     <string name="WalletFeePaidByTelegram">Free (paid by Testgram)</string>
     <string name="WalletFee">Fee</string>
+    <string name="WalletChain">Network</string>
+    <string name="WalletChainTestnet">Testnet</string>
+    <string name="WalletChainMainnet">Mainnet</string>
+    <string name="WalletSwitchTestnet">Switch to TON testnet</string>
+    <string name="WalletSwitchMainnet">Switch to TON mainnet</string>
     <string name="WalletNetworkFee">Network fee</string>
     <string name="WalletDate">Date</string>
     <string name="WalletOpenMyWallet">Open My Wallet</string>
@@ -11769,6 +11774,7 @@
     <string name="WalletDone">Done</string>
     <string name="WalletCancel">Cancel</string>
     <string name="WalletSendAmount">Send %1$s</string>
+    <string name="WalletNetworkFeeRetry">Could not load the network fee. Tap to retry.</string>
     <string name="WalletNetworkFeeAmount">Network fee: %1$s</string>
     <string name="WalletBalanceAmount">Balance: %1$s</string>
     <string name="WalletMinimumAmount">Min Amount: %1$s</string>

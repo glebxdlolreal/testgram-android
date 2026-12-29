@@ -50,6 +50,19 @@ import java.util.Arrays;
 import java.util.List;
 
 public class WalletImportFragment extends BaseFragment {
+    private GramWallet boundWallet;
+
+    private GramWallet screenWallet() {
+        if (boundWallet == null) boundWallet = GramWallet.getInstance(currentAccount);
+        return boundWallet;
+    }
+
+    WalletImportFragment useWallet(GramWallet wallet) {
+        setCurrentAccount(wallet.currentAccount);
+        boundWallet = wallet;
+        return this;
+    }
+
 
     private int currentCount = 12;
 
@@ -281,7 +294,7 @@ public class WalletImportFragment extends BaseFragment {
                 } else if (!Arrays.equals(publicKey, matchPublicKey)) {
                     String address = null;
                     try {
-                        address = WalletEngine2.secretPhraseToAddress(phrase);
+                        address = WalletEngine2.secretPhraseToAddress(phrase, screenWallet().isTestnet());
                     } catch (Exception e) {
                         FileLog.e(e);
                     }
@@ -307,7 +320,7 @@ public class WalletImportFragment extends BaseFragment {
                         .show();
                     return;
                 } else {
-                    final GramWallet wallet = GramWallet.getInstance(currentAccount);
+                    final GramWallet wallet = screenWallet();
                     wallet.storage.init(UserConfig.getInstance(currentAccount).getClientUserId(), publicKey, phrase, error -> {
                         importButton.setLoading(false);
                         if (error != null) {
@@ -323,7 +336,7 @@ public class WalletImportFragment extends BaseFragment {
 
             importButton.setLoading(true);
 
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
             final String pastAddress = wallet.getAddress();
             final BaseFragment previousFragment = getParentLayout() != null && getParentLayout().getFragmentStack().size() > 1
                     ? getParentLayout().getFragmentStack().get(getParentLayout().getFragmentStack().size() - 2)

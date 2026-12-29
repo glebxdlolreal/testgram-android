@@ -129,7 +129,7 @@ public class GramWalletStreaming {
         final long requestedAt = SystemClock.elapsedRealtime();
         log("requesting streaming URL; retry=" + reconnectAttempt);
         AndroidUtilities.runOnUIThread(timeout, TIMEOUT_MS);
-        requestId = connections().sendRequestTyped(new TL_toncenter.getStreamingUrl(),
+        requestId = connections().sendRequestTyped(WalletNetwork.request(WalletEngine2.isTestnetAddress(address), new TL_toncenter.getStreamingUrl()),
             AndroidUtilities::runOnUIThread, (result, error) -> {
                 if (!running || generation != attempt) {
                     log("ignoring stale URL response; attempt=" + attempt);

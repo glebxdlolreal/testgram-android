@@ -1533,7 +1533,7 @@ public class LinkManager {
                 }
             })));
         } else {
-            if (!WalletEngine2.isValidRecipientAddress(recipient)) return true;
+            if (!WalletEngine2.isValidRecipientAddress(recipient, GramWallet.getInstance(currentAccount).isTestnet())) return true;
             presentFragment(new WalletSendEnterAmount(recipient).setAmount(nanos).setComment(text, textEncrypted).setAllowOpenChat());
         }
         return true;
@@ -1580,7 +1580,7 @@ public class LinkManager {
 
         if ("transfer".equalsIgnoreCase(first)) {
             final String address = second;
-            if (segments.size() != 2 || !WalletEngine2.isValidRecipientAddress(address)) return true;
+            if (segments.size() != 2 || !WalletEngine2.isValidRecipientAddress(address, GramWallet.getInstance(currentAccount).isTestnet())) return true;
             Long amount = null;
             try {
                 amount = Long.parseLong(uri.getQueryParameter("amount"));

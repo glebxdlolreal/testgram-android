@@ -83,6 +83,7 @@ import org.telegram.tgnet.tl.TL_stars;
 import org.telegram.tgnet.tl.TL_stories;
 import org.telegram.tgnet.tl.TL_chatlists;
 import org.telegram.tgnet.tl.TL_update;
+import org.telegram.tgnet.tl.TL_wallet;
 import org.telegram.ui.ActionBar.ActionBarLayout;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -17725,7 +17726,7 @@ public class MessagesController extends BaseController implements NotificationCe
                         TLRPC.TL_messageActionWalletTonConnectRequest request =
                                 (TLRPC.TL_messageActionWalletTonConnectRequest) message.action;
                         if (request.accepted || request.declined) {
-                            GramWallet.getInstance(currentAccount).tonConnect.markProcessed(request.session_id, message.id);
+                            GramWallet.getInstance(currentAccount, request.session_id >= 0).tonConnect.markProcessed(request.session_id, message.id);
                         }
                     }
                 });
@@ -18583,13 +18584,16 @@ public class MessagesController extends BaseController implements NotificationCe
                     } else if (baseUpdate instanceof TL_update.TL_updateSavedReactionTags) {
                         getSavedReactionTags(0, true);
                     } else if (baseUpdate instanceof TL_update.TL_updateSentWalletTransaction) {
-                        GramWallet.getInstance(currentAccount).onUpdate((TL_update.TL_updateSentWalletTransaction) baseUpdate);
+                        GramWallet.onTransactionPush(currentAccount, (TL_update.TL_updateSentWalletTransaction) baseUpdate);
                     } else if (baseUpdate instanceof TL_update.TL_updateWalletGaslessInfo) {
-                        GramWallet.getInstance(currentAccount).onUpdate((TL_update.TL_updateWalletGaslessInfo) baseUpdate);
+                        GramWallet.getInstance(currentAccount, true).onUpdate((TL_update.TL_updateWalletGaslessInfo) baseUpdate);
                     } else if (baseUpdate instanceof TL_update.TL_updateWalletState) {
-                        GramWallet.getInstance(currentAccount).onUpdate((TL_update.TL_updateWalletState) baseUpdate);
+                        GramWallet.onWalletStatePush(currentAccount, (TL_update.TL_updateWalletState) baseUpdate);
                     } else if (baseUpdate instanceof TL_update.TL_updateWalletTonConnectSession) {
-                        GramWallet.getInstance(currentAccount).tonConnect.onSessionUpdate(((TL_update.TL_updateWalletTonConnectSession) baseUpdate).session);
+                        final TL_wallet.tonConnectSession session = ((TL_update.TL_updateWalletTonConnectSession) baseUpdate).session;
+                        if (session.id >= 0 || GramWallet.isMainnetAvailable(currentAccount)) {
+                            GramWallet.getInstance(currentAccount, session.id >= 0).tonConnect.onSessionUpdate(session);
+                        }
                     } else if (baseUpdate instanceof TL_update.TL_updateFavedStickers) {
                         getMediaDataController().loadRecents(MediaDataController.TYPE_FAVE, false, false, true);
                     } else if (baseUpdate instanceof TL_update.TL_updateContactsReset) {

@@ -74,6 +74,19 @@ import java.util.HashSet;
 import java.util.Locale;
 
 public class WalletSendSelectSender extends UniversalFragment {
+    private GramWallet boundWallet;
+
+    private GramWallet screenWallet() {
+        if (boundWallet == null) boundWallet = GramWallet.getInstance(currentAccount);
+        return boundWallet;
+    }
+
+    WalletSendSelectSender useWallet(GramWallet wallet) {
+        setCurrentAccount(wallet.currentAccount);
+        boundWallet = wallet;
+        return this;
+    }
+
 
     private static final int CAMERA_PERMISSION_REQUEST_CODE = 44;
 
@@ -85,7 +98,7 @@ public class WalletSendSelectSender extends UniversalFragment {
 
     public WalletSendSelectSender setCollectible(TL_wallet.nftItem collectible) {
         this.collectible = collectible;
-        sourceAddress = GramWallet.getInstance(currentAccount).getAddress();
+        sourceAddress = screenWallet().getAddress();
         return this;
     }
 
@@ -106,13 +119,13 @@ public class WalletSendSelectSender extends UniversalFragment {
 
     private void selectRecipient(TLRPC.User user, String address) {
         if (collectible == null) {
-            presentFragment(user != null ? new WalletSendEnterAmount(user) : new WalletSendEnterAmount(address).setRecipientDomain(TextUtils.equals(address, validAddress) ? recipientDomain : null));
+            presentFragment(user != null ? new WalletSendEnterAmount(screenWallet(), user) : new WalletSendEnterAmount(screenWallet(), address).setRecipientDomain(TextUtils.equals(address, validAddress) ? recipientDomain : null));
             return;
         }
         if (selectingRecipient) return;
         selectingRecipient = true;
         continueButton.setLoading(true);
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
         final Utilities.Callback<String> emulate = recipient -> {
             if (destroyed) return;
             if (TextUtils.isEmpty(recipient) || !GramWallet.addressEquals(sourceAddress, wallet.getAddress())) {
@@ -136,7 +149,7 @@ public class WalletSendSelectSender extends UniversalFragment {
                     peer.address = recipient;
                     transaction.peer = peer;
                 }
-                WalletActivity.openTransactionSheet(getContext(), currentAccount, transaction, (comment, encrypted, done) -> {
+                WalletActivity.openTransactionSheet(getContext(), wallet, transaction, (comment, encrypted, done) -> {
                     if (!GramWallet.addressEquals(sourceAddress, wallet.getAddress())) {
                         done.run("WALLET_CHANGED");
                         return;
@@ -154,7 +167,7 @@ public class WalletSendSelectSender extends UniversalFragment {
                             finishFragment();
                         }
                     });
-                }, (comment, encrypted) -> selectingRecipient = false, getResourceProvider());
+                }, (comment, encrypted) -> selectingRecipient = false, null, null, getResourceProvider());
             });
         };
         if (user != null) {
@@ -536,12 +549,12 @@ public class WalletSendSelectSender extends UniversalFragment {
 
     /** The recipient of a scanned wallet link: an address, or "@username"; null when there is none. */
     @Nullable
-    private static String scannedRecipient(String text) {
+    private String scannedRecipient(String text) {
         final Uri uri = WalletActivity.walletQrUri(text);
         if ("ton".equalsIgnoreCase(uri.getScheme())) {
             if (!"transfer".equalsIgnoreCase(uri.getAuthority()) || uri.getPathSegments().size() != 1) return null;
             final String address = uri.getPathSegments().get(0);
-            return WalletEngine2.isValidRecipientAddress(address) ? address : null;
+            return isValidAddress(address) ? address : null;
         }
         if (!WalletActivity.isWalletQrLink(uri)) return null;
         final String username = WalletActivity.walletQrUsername(uri);
@@ -553,7 +566,7 @@ public class WalletSendSelectSender extends UniversalFragment {
             final String name = to.startsWith("@") ? to.substring(1) : to;
             return TextUtils.isEmpty(name) ? null : "@" + name;
         }
-        return WalletEngine2.isValidRecipientAddress(to) ? to : null;
+        return isValidAddress(to) ? to : null;
     }
 
     private void destroyScanOverlay() {
@@ -652,7 +665,7 @@ public class WalletSendSelectSender extends UniversalFragment {
                         if (destroyed || id != searchId) return;
                         dnsRequestId = 0;
                         searchLoading = false;
-                        validAddress = isValidAddress(address) ? WalletEngine2.toUserFriendlyAddress(address) : null;
+                        validAddress = isValidAddress(address) ? WalletEngine2.toUserFriendlyAddress(address, screenWallet().isTestnet()) : null;
                         updateContinueButton();
                         listView.adapter.update(true);
                     });
@@ -744,7 +757,7 @@ public class WalletSendSelectSender extends UniversalFragment {
     }
 
     private boolean isValidAddress(String value) {
-        return WalletEngine2.isValidRecipientAddress(value);
+        return WalletEngine2.isValidRecipientAddress(value, screenWallet().isTestnet());
     }
 
     @Override

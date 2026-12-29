@@ -29,6 +29,8 @@ struct Parameters {
     wallet_public_key: String,
     wallet_address: String,
     #[serde(default)]
+    testnet: bool,
+    #[serde(default)]
     client_id: Option<String>,
     #[serde(default)]
     challenge: Option<String>,
@@ -127,7 +129,6 @@ impl Session {
         let anchor = rotation_mnemonic_public_key(normalized.to_string())
             .map_err(|_| invalid("Invalid wallet recovery phrase"))?;
         let lifecycle = WalletLifecycle::new(Arc::new(PhraseHost(normalized)));
-        // Gram Wallet currently uses mainnet, as does the Android WalletClient.
         let descriptor = WalletDescriptor {
             record_id: "ton-connect".to_owned(),
             address: protocol(
@@ -135,7 +136,7 @@ impl Session {
                 TonAddressString::try_from(p.wallet_address.clone()),
             )?,
             public_key: anchor,
-            network: Network::Mainnet,
+            network: if p.testnet { Network::Testnet } else { Network::Mainnet },
             secret_ref: ProtectedSecretRef {
                 value: "wallet:ton-connect:mnemonic".to_owned(),
             },

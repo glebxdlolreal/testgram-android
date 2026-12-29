@@ -90,8 +90,9 @@ public:
 };
 
 struct ImportProofRequest {
-    we::ImportWalletRequest value{"import-proof", we::Network::kMainnet, {}};
-    explicit ImportProofRequest(const std::string &phrase) {
+    we::ImportWalletRequest value;
+    explicit ImportProofRequest(const std::string &phrase, bool testnet = false)
+        : value{"import-proof", testnet ? we::Network::kTestnet : we::Network::kMainnet, {}} {
         value.recovery_words.reserve(24);
         const char *whitespace = " \t\r\n\f\v";
         for (size_t start = phrase.find_first_not_of(whitespace); start != std::string::npos;) {
@@ -299,6 +300,7 @@ std::mutex clients_mutex;
 struct Client {
     std::shared_ptr<we::WalletClient> wallet;
     std::shared_ptr<WalletHosts> hosts;
+    bool testnet;
 };
 std::unordered_map<jlong, Client> clients;
 jlong next_handle = 1;
@@ -326,11 +328,11 @@ std::string java_string(JNIEnv *env, jstring value) {
 
 we::SendIntent transfer_intent(
         const std::string &address, jlong amount,
-        we::SendMessageBody body) {
+        we::SendMessageBody body, bool testnet) {
     if (amount < 0) throw std::invalid_argument("Transfer amount must not be negative");
     const auto parsed = we::parse_ton_address(address);
     const auto friendly = std::get_if<we::TonAddressFormat::kUserFriendly>(&parsed.format.get_variant());
-    if (friendly != nullptr && friendly->testnet) {
+    if (friendly != nullptr && friendly->testnet && !testnet) {
         throw std::invalid_argument("Testnet-only recipient is not allowed");
     }
     // Raw addresses carry no bounce flag; retain the non-bounceable default.
@@ -339,10 +341,6 @@ we::SendIntent transfer_intent(
         we::SendMessage{address, we::SendAmount::kExact{std::to_string(amount)},
             std::move(body), bounce, std::nullopt}
     }};
-}
-
-we::SendIntent transfer_intent(const std::string &address, jlong amount) {
-    return transfer_intent(address, amount, we::SendMessageBody::kEmpty{});
 }
 
 // Local references are scoped to the native entry point that creates the result.
@@ -543,7 +541,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeSecretPhraseToPublicKey(
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_telegram_ui_Wallet_WalletEngine2_nativeSecretPhraseToAddress(
-        JNIEnv *env, jclass, jbyteArray secret_phrase) {
+        JNIEnv *env, jclass, jbyteArray secret_phrase, jboolean testnet) {
     if (!secret_phrase) {
         throw_java(env, "java/lang/IllegalArgumentException", "Recovery phrase is required");
         return nullptr;
@@ -555,7 +553,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeSecretPhraseToAddress(
         if (env->ExceptionCheck()) return nullptr;
         // Reuse import's complete mnemonic validation and canonical address derivation.
         // The host retains the phrase only for this call and wipes it on destruction.
-        ImportProofRequest request(phrase.value);
+        ImportProofRequest request(phrase.value, testnet);
         auto host = std::make_shared<EphemeralWalletHost>(we::SecretAccessReason::kSignTonConnectProof);
         auto lifecycle = we::WalletLifecycle::init(host);
         auto descriptor = lifecycle->import_wallet(request.value);
@@ -617,7 +615,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeTonConnectCrypto(
 extern "C" JNIEXPORT jobject JNICALL
 Java_org_telegram_ui_Wallet_WalletEngine2_nativeCreateImportProof(
         JNIEnv *env, jclass, jbyteArray phrase_bytes, jbyteArray domain_bytes,
-        jbyteArray payload_bytes, jint timestamp, jboolean for_import) {
+        jbyteArray payload_bytes, jint timestamp, jboolean for_import, jboolean testnet) {
     if (!phrase_bytes || !domain_bytes || !payload_bytes || timestamp <= 0
             || env->GetArrayLength(phrase_bytes) == 0
             || env->GetArrayLength(domain_bytes) == 0
@@ -640,7 +638,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeCreateImportProof(
                                reinterpret_cast<jbyte *>(payload.data()));
         if (env->ExceptionCheck()) return nullptr;
 
-        ImportProofRequest request(phrase.value);
+        ImportProofRequest request(phrase.value, testnet);
         auto host = std::make_shared<EphemeralWalletHost>(we::SecretAccessReason::kSignTonConnectProof);
         auto lifecycle = we::WalletLifecycle::init(host);
         auto descriptor = lifecycle->import_wallet(request.value);
@@ -713,10 +711,10 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeIsValidAddress(
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_telegram_ui_Wallet_WalletEngine2_nativeTransactionAddress(
-        JNIEnv *env, jclass, jstring address) {
+        JNIEnv *env, jclass, jstring address, jboolean testnet) {
     try {
         const auto friendly = we::convert_ton_address(
-            java_string(env, address), we::TonAddressFormat::kUserFriendly{false, false});
+            java_string(env, address), we::TonAddressFormat::kUserFriendly{false, testnet == JNI_TRUE});
         return env->NewStringUTF(friendly.c_str());
     } catch (const std::bad_alloc &) {
         throw_java(env, "java/lang/OutOfMemoryError", "Could not format transaction address");
@@ -728,7 +726,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeTransactionAddress(
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_org_telegram_ui_Wallet_WalletEngine2_nativeCreate(
-        JNIEnv *env, jclass, jint current_account, jstring address, jbyteArray public_key, jobject transport, jstring journal_directory) {
+        JNIEnv *env, jclass, jint current_account, jstring address, jbyteArray public_key, jobject transport, jstring journal_directory, jboolean testnet) {
     try {
         if (!address || !public_key || env->GetArrayLength(public_key) != 32) {
             throw std::invalid_argument("Wallet address and a 32-byte public key are required");
@@ -749,16 +747,16 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeCreate(
         env->GetByteArrayRegion(public_key, 0, 32, reinterpret_cast<jbyte *>(key.data()));
         if (env->ExceptionCheck()) return 0;
 
-        const auto record_id = "telegram-" + std::to_string(current_account) + ":" + raw_address;
+        const auto record_id = "telegram-" + std::to_string(current_account) + (testnet ? ":testnet:" : ":") + raw_address;
         we::WalletClientConfig config{
             record_id,
             wallet_address,
             std::move(key),
             we::ProtectedSecretRef{record_id + ":mnemonic"},
-            we::Network::kMainnet,
+            testnet ? we::Network::kTestnet : we::Network::kMainnet,
             60,
             30,
-            we::ProviderConfig{"https://toncenter.com", std::nullopt, 15000}
+            we::ProviderConfig{testnet ? "https://testnet.toncenter.com" : "https://toncenter.com", std::nullopt, 15000}
         };
         auto hosts = std::make_shared<WalletHosts>(env, transport, java_string(env, journal_directory));
         hosts->secret_ref = record_id + ":mnemonic";
@@ -770,7 +768,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeCreate(
             throw std::runtime_error("Wallet engine handles exhausted");
         }
         const jlong handle = next_handle++;
-        clients.emplace(handle, Client{std::move(client), std::move(hosts)});
+        clients.emplace(handle, Client{std::move(client), std::move(hosts), testnet == JNI_TRUE});
         return handle;
     } catch (const std::bad_alloc &) {
         throw_java(env, "java/lang/OutOfMemoryError", "Could not initialize wallet engine");
@@ -832,7 +830,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeEmulateSend(
                 ? we::SendMessageBody(we::SendMessageBody::kRawPayload{comment})
                 : we::SendMessageBody(we::SendMessageBody::kComment{comment});
         }
-        auto preview = client.wallet->preview_send({transfer_intent(destination, amount, std::move(body))});
+        auto preview = client.wallet->preview_send({transfer_intent(destination, amount, std::move(body), client.testnet)});
         return preview_transaction(env, preview, destination, amount);
     } catch (const std::bad_alloc &) {
         throw_java(env, "java/lang/OutOfMemoryError", "Could not preview transfer");
@@ -922,7 +920,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativePrepareRotateKey(
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_org_telegram_ui_Wallet_WalletEngine2_nativeDecryptRawComment(
-        JNIEnv *env, jclass, jbyteArray phrase_bytes, jstring sender, jstring body) {
+        JNIEnv *env, jclass, jbyteArray phrase_bytes, jstring sender, jstring body, jboolean testnet) {
     if (!phrase_bytes || !sender || !body || env->GetArrayLength(phrase_bytes) == 0) {
         throw_java(env, "java/lang/IllegalArgumentException", "Recovery phrase, sender and message body are required");
         return nullptr;
@@ -932,7 +930,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeDecryptRawComment(
         env->GetByteArrayRegion(phrase_bytes, 0, static_cast<jsize>(phrase.value.size()),
                                reinterpret_cast<jbyte *>(phrase.value.data()));
         if (env->ExceptionCheck()) return nullptr;
-        ImportProofRequest request(phrase.value);
+        ImportProofRequest request(phrase.value, testnet);
         auto host = std::make_shared<EphemeralWalletHost>(we::SecretAccessReason::kDecryptComment);
         auto lifecycle = we::WalletLifecycle::init(host);
         auto descriptor = lifecycle->import_wallet(request.value);
@@ -1138,7 +1136,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativePrepareSend(
         }
         SecretScope scope(client, phrase, we::SecretAccessReason::kSignTransfer);
         const auto prepared = client.wallet->prepare_transfer({
-            java_string(env, operation_id), transfer_intent(destination, amount, std::move(body))});
+            java_string(env, operation_id), transfer_intent(destination, amount, std::move(body), client.testnet)});
         const auto external_boc = env->NewStringUTF(prepared.external_boc.c_str());
         if (!external_boc) return nullptr;
         const auto internal_boc = relayer ? env->NewStringUTF(prepared.internal_boc.c_str()) : nullptr;
@@ -1210,7 +1208,7 @@ Java_org_telegram_ui_Wallet_WalletEngine2_nativeSend(
                 client.wallet->create_encrypted_comment({destination, *comment, recipient_key})
             };
         }
-        auto intent = transfer_intent(destination, amount, std::move(body));
+        auto intent = transfer_intent(destination, amount, std::move(body), client.testnet);
         SendScope scope(env, client, phrase, callbacks, id);
         auto sent = client.wallet->send({id, false, intent});
         Transaction result(env, destination, amount);

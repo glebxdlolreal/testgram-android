@@ -283,9 +283,28 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         if (listView != null && listView.adapter != null) updateHistory(true);
     };
 
+    private GramWallet boundWallet;
+
+    private GramWallet screenWallet() {
+        if (boundWallet == null) boundWallet = GramWallet.getInstance(currentAccount);
+        return boundWallet;
+    }
+
+    private void switchNetwork() {
+        final boolean testnet = !screenWallet().isTestnet();
+        final WalletActivity next = new WalletActivity();
+        next.setCurrentAccount(currentAccount);
+        next.boundWallet = GramWallet.getInstance(currentAccount, testnet);
+        GramWallet.selectNetwork(currentAccount, testnet);
+        if (!presentFragment(next, true)) {
+            GramWallet.selectNetwork(currentAccount, !testnet);
+        }
+    }
+
     @Override
     protected CharSequence getTitle() {
-        return LocaleController.getString(R.string.WalletTitle);
+        return LocaleController.getString(R.string.WalletTitle) + " · "
+                + getString(screenWallet().isTestnet() ? R.string.WalletChainTestnet : R.string.WalletChainMainnet);
     }
 
     @Override
@@ -387,7 +406,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         });
         final SimpleActionBarMenuItem otherItem = menu.addItem(1, R.drawable.ic_ab_other);
         otherItem.setOnClickListener(v -> {
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
             final ItemOptions o = ItemOptions.makeOptions(WalletActivity.this, v, true);
             o.translate(0, -dp(48));
             o.setDimAlpha(0);
@@ -479,17 +498,23 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             };
             updateRunnables.add(currenciesLoaded);
             layoutCurrencies.run();
+            if (GramWallet.isMainnetAvailable(currentAccount)) {
+                o.add(R.drawable.wallet_apps, getString(wallet.isTestnet() ? R.string.WalletSwitchMainnet : R.string.WalletSwitchTestnet), () -> {
+                    o.dismiss();
+                    switchNetwork();
+                });
+            }
             o.add(R.drawable.wallet_lock, getString(R.string.Passcode), () -> {
                 o.dismiss();
                 presentFragment(PasscodeActivity.determineOpenFragment());
             })
-            .add(R.drawable.wallet_key, LocaleController.getString(R.string.WalletKeysAndBackup), () -> {
+            .addIf(wallet.isReady(), R.drawable.wallet_key, LocaleController.getString(R.string.WalletKeysAndBackup), () -> {
                 o.dismiss();
-                presentFragment(new WalletKeysBackupFragment());
+                presentFragment(new WalletKeysBackupFragment().useWallet(screenWallet()));
             })
             .addIf(!wallet.tonConnect.sessions.isEmpty(), R.drawable.wallet_apps, LocaleController.getString(R.string.WalletConnectedApps), () -> {
                 o.dismiss();
-                presentFragment(new WalletTonConnectSessionsFragment());
+                presentFragment(new WalletTonConnectSessionsFragment().useWallet(wallet));
             })
             .addGap()
             .add(R.drawable.wallet_help, LocaleController.getString(R.string.WalletWhatIsWallet), () -> {
@@ -557,17 +582,17 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         waltButtonText = new TextView(context);
         waltButtonText.setText(LocaleController.getString(R.string.WalletWaltFunds));
         waltButton = createWalletNoticeRow(waltButtonText,
-                () -> Browser.openUrl(getContext(), GramWallet.getInstance(currentAccount).getWaltUrl()));
+                () -> Browser.openUrl(getContext(), screenWallet().getWaltUrl()));
         oldWalletsButtonText = new TextView(context);
         oldWalletsButton = createWalletNoticeRow(oldWalletsButtonText,
-                () -> presentFragment(new WalletKeysBackupFragment()));
+                () -> presentFragment(new WalletKeysBackupFragment().useWallet(screenWallet())));
         gramEarningsButtonText = new TextView(context);
         gramEarningsButton = createWalletNoticeRow(gramEarningsButtonText,
                 () -> presentFragment(new TONIntroActivity()));
         stakingPayoutButtonText = new TextView(context);
         stakingPayoutButton = createWalletNoticeRow(stakingPayoutButtonText, () -> {
             final TL_wallet.walletTransaction payout = GramWalletStaking.getInstance(currentAccount).pendingPayoutTransaction();
-            if (payout != null) openTransactionSheet(getContext(), currentAccount, payout, null, null, getResourceProvider());
+            if (payout != null) openTransactionSheet(getContext(), screenWallet(), payout, null, null, null, null, getResourceProvider());
         });
         stakingCard = new WalletStakingUI.Card(context, getResourceProvider(), () -> {
             final TL_wallet.walletStakingInfo info = GramWalletStaking.getInstance(currentAccount).getInfo();
@@ -810,32 +835,39 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         addFundsButton.setText(LocaleController.getString(R.string.WalletAddFunds));
         buttonsContainer.addView(addFundsButton, LayoutHelper.createLinear(0, 48, 1.0f, 0, 0, 4, 0));
         addFundsButton.setOnClickListener(v -> {
+            final GramWallet wallet = screenWallet();
+            if (wallet.hasNoWallet() && !wallet.isTestnet()) {
+                wallet.createNewWallet(error -> {
+                    if (error != null) BulletinFactory.of(WalletActivity.this).showForError(error);
+                });
+                return;
+            }
             openWalletQRAlert(getContext(), currentAccount, getResourceProvider());
         });
 
         sendButton = new ButtonWithCounterView(context, resourceProvider).setRound();
         sendButton.setText(LocaleController.getString(R.string.WalletSend));
-        sendButton.setEnabled(GramWallet.getInstance(currentAccount).canSend());
+        sendButton.setEnabled(screenWallet().canSend());
         sendButton.setOnClickListener(v -> {
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
             if (sendButton.isLoading()) return;
             sendButton.setLoading(true);
             wallet.makeSureSecretPhraseBackedUpLocally(false, false, error -> {
                 sendButton.setLoading(false);
                 if ("NO_LOCAL_BACKUP".equalsIgnoreCase(error)) {
-                    presentFragment(new WalletImportFragment().setMatchPublicKey(wallet.getPublicKey()));
+                    presentFragment(new WalletImportFragment().useWallet(wallet).setMatchPublicKey(wallet.getPublicKey()));
                     return;
                 } else if (error != null) {
                     BulletinFactory.of(WalletActivity.this).showForError(error);
                     return;
                 }
-                presentFragment(new WalletSendSelectSender());
+                presentFragment(new WalletSendSelectSender().useWallet(wallet));
             });
         });
         buttonsContainer.addView(sendButton, LayoutHelper.createLinear(0, 48, 1.0f, 4, 0, 0, 0));
         updateButtonColors(card.getStickerStyle());
 
-        transactionsList = GramWallet.getInstance(currentAccount).getTransactions();
+        transactionsList = screenWallet().getTransactions();
         listView.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         giftStickers = new WalletGiftStickers(this, card, new WalletGiftStickers.Host() {
             @Override
@@ -1811,7 +1843,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                     if (user == null) {
                         showInvalidWalletQr();
                     } else {
-                        presentFragment(new WalletSendEnterAmount(user));
+                        presentFragment(new WalletSendEnterAmount(screenWallet(), user));
                     }
                 });
             } else if (!(getParentActivity() instanceof LaunchActivity)
@@ -2719,6 +2751,20 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             byte[] commentRecipientPublicKey,
             Runnable openWallet, Theme.ResourcesProvider resourceProvider
     ) {
+        openTransactionSheet(context, walletForTransaction(currentAccount, initialTransaction), initialTransaction,
+                onSend, onDismiss, commentRecipientPublicKey, openWallet, resourceProvider);
+    }
+
+    static void openTransactionSheet(
+            Context context,
+            GramWallet wallet,
+            TL_wallet.walletTransaction initialTransaction,
+            Utilities.Callback3<String, Boolean, Utilities.Callback<String>> onSend,
+            Utilities.Callback2<String, Boolean> onDismiss,
+            byte[] commentRecipientPublicKey,
+            Runnable openWallet, Theme.ResourcesProvider resourceProvider
+    ) {
+        final int currentAccount = wallet.currentAccount;
         if (context == null) return;
         if ((initialTransaction.peer instanceof TL_wallet.walletTransactionPeerTelegramGift || initialTransaction.peer instanceof TL_wallet.walletTransactionPeerOnchainGift)
                 && initialTransaction.nft != null && initialTransaction.nft.gift instanceof TL_stars.TL_starGiftUnique) {
@@ -2732,7 +2778,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
 
         final NewBottomSheet[] sheet = new NewBottomSheet[1];
         final View[] bottomBackground = new View[1];
-        final GramWallet.TransactionsList history = GramWallet.getInstance(currentAccount).getTransactions();
+        final GramWallet.TransactionsList history = wallet.getTransactions();
         final ArrayList<TL_wallet.walletTransaction> transactions = new ArrayList<>(history.allTransactions);
         int initialPosition = -1;
         for (int i = 0; i < transactions.size(); i++) {
@@ -2871,14 +2917,14 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                 public void bindView(View view, int position, int viewType) {
                     final FrameLayout frame = (FrameLayout) view;
                     frame.removeAllViews();
-                    frame.addView(createTransactionSheetContent(context, currentAccount, transactions.get(position),
+                    frame.addView(createTransactionSheetContent(context, wallet, transactions.get(position),
                             null, null, null, null, resourceProvider, sheet, true),
                             LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
                 }
             });
             content = pager;
         } else {
-            content = createTransactionSheetContent(context, currentAccount, initialTransaction,
+            content = createTransactionSheetContent(context, wallet, initialTransaction,
                     onSend, onDismiss, commentRecipientPublicKey, openWallet, resourceProvider, sheet, false);
         }
         sheet[0] = new NewBottomSheet(context, content, resourceProvider) {
@@ -2956,7 +3002,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
 
     private static LinearLayout createTransactionSheetContent(
             Context context,
-            int currentAccount,
+            GramWallet transactionWallet,
             TL_wallet.walletTransaction initialTransaction,
             Utilities.Callback3<String, Boolean, Utilities.Callback<String>> onSend,
             Utilities.Callback2<String, Boolean> onDismiss,
@@ -2966,6 +3012,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             NewBottomSheet[] sheet,
             boolean inPager
     ) {
+        final int currentAccount = transactionWallet.currentAccount;
         final boolean preview = onSend != null;
         final LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -3083,7 +3130,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             amountLayout.addView(nameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 12, 16, 12, 0));
 
         }
-        final String senderAddress = T.incoming ? T.peer != null ? T.peer.address : null : GramWallet.getInstance(currentAccount).getAddress();
+        final String senderAddress = T.incoming ? T.peer != null ? T.peer.address : null : transactionWallet.getAddress();
         if (onSend == null) {
             if (T.comment_encrypted || T.comment_encrypted_preparing) {
                 if (T.comment_encrypted_preparing || !TextUtils.isEmpty(senderAddress)) {
@@ -3127,7 +3174,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                         if (T.comment_encrypted_preparing) {
                             onComment.run(T.comment, null);
                         } else {
-                            GramWallet.getInstance(currentAccount).decryptTransactionComment(T.comment, senderAddress, onComment);
+                            transactionWallet.decryptTransactionComment(T.comment, senderAddress, onComment);
                         }
                     });
                 }
@@ -3155,33 +3202,58 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
 
         final String[] typingComment = new String[] { T.comment };
         final boolean[] typingCommentEncrypted = new boolean[] { T.comment_encrypted && (!preview || commentRecipientPublicKey != null) };
+        final long[] estimatedFee = { T.fee };
+        final boolean[] feeLoading = { preview && !T.gasless && (T.fee < 0 || T.preview && T.fee == 0) };
+        final boolean[] feeFailed = { false };
+        final Runnable[] cancelFetchFee = new Runnable[1];
+        final ButtonWithCounterView okButton = new ButtonWithCounterView(context, resourceProvider).setRound();
+        final Runnable updateFee = () -> {
+            if (preview) okButton.setEnabled(!feeLoading[0] && !feeFailed[0]);
+            if (feeView[0] == null || !preview) return;
+            feeView[0].setClickable(feeFailed[0]);
+            if (feeLoading[0]) {
+                feeViewLoading[0] = new SpannableString(getString(R.string.Loading));
+                feeViewLoading[0].setSpan(new LoadingSpan(feeView[0], dp(150)), 0, feeViewLoading[0].length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                feeView[0].setText(feeViewLoading[0]);
+            } else if (feeFailed[0]) {
+                feeView[0].setText(getString(R.string.WalletNetworkFeeRetry));
+            } else {
+                feeView[0].setText(formatTransactionFee(transactionWallet, estimatedFee[0], resourceProvider));
+            }
+        };
+        final Runnable fetchFee = () -> {
+            if (!preview || T.gasless) return;
+            final Utilities.Callback2<TL_wallet.walletTransaction, String> onFee = (t, error) -> {
+                cancelFetchFee[0] = null;
+                feeLoading[0] = false;
+                feeFailed[0] = error != null || t == null || t.fee < 0;
+                if (!feeFailed[0]) estimatedFee[0] = t.fee;
+                updateFee.run();
+            };
+            cancelFetchFee[0] = T.nft != null
+                    ? transactionWallet.emulateSendNFT(T.peer.address, T.nft, typingComment[0], onFee)
+                    : transactionWallet.emulateSend(T.peer.address, T.amount, typingComment[0], typingCommentEncrypted[0] ? commentRecipientPublicKey : null, onFee);
+        };
+        final Runnable cancelFee = () -> {
+            AndroidUtilities.cancelRunOnUIThread(fetchFee);
+            if (cancelFetchFee[0] != null) {
+                cancelFetchFee[0].run();
+                cancelFetchFee[0] = null;
+            }
+        };
+        final Runnable refreshFee = () -> {
+            if (T.gasless) return;
+            cancelFee.run();
+            feeLoading[0] = true;
+            feeFailed[0] = false;
+            updateFee.run();
+            AndroidUtilities.runOnUIThread(fetchFee, 350);
+        };
         final EditTextBoldCursor commentEditText;
         if (onSend != null) {
             final FrameLayout editTextContainer = new FrameLayout(context);
             ThemeBind.fillBackground(editTextContainer, Theme.createRoundRectDrawable(dp(22), dp(22), Theme.getColor(Theme.key_windowBackgroundGray, resourceProvider)), ThemeBind.of(Theme.key_windowBackgroundGray), resourceProvider);
 
-            final Runnable setFeeLoading = () -> {
-                if (feeView[0] == null) return;
-                if (feeViewLoading[0] == null) {
-                    feeViewLoading[0] = new SpannableString(getString(R.string.Loading));
-                    feeViewLoading[0].setSpan(new LoadingSpan(feeView[0], dp(150)), 0, feeViewLoading[0].length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                }
-                feeView[0].setText(feeViewLoading[0]);
-            };
-            final Runnable[] cancelFetchFee = new Runnable[1];
-            final Runnable fetchFee = () -> {
-                if (cancelFetchFee[0] != null) cancelFetchFee[0].run();
-                final Utilities.Callback2<TL_wallet.walletTransaction, String> onFee = (t, error) -> {
-                    cancelFetchFee[0] = null;
-                    if (feeView[0] != null && t != null && t.fee > 0) {
-                        feeView[0].setText(formatTransactionFee(currentAccount, t.fee, resourceProvider));
-                    }
-                };
-                final GramWallet wallet = GramWallet.getInstance(currentAccount);
-                cancelFetchFee[0] = T.nft != null
-                        ? wallet.emulateSendNFT(T.peer.address, T.nft, typingComment[0], onFee)
-                        : wallet.emulateSend(T.peer.address, T.amount, typingComment[0], typingCommentEncrypted[0] ? commentRecipientPublicKey : null, onFee);
-            };
             final EditTextBoldCursor editText = commentEditText = new EditTextBoldCursor(context) {
                 private int remaining = 960;
                 private final AnimatedColor limitColor = new AnimatedColor(this);
@@ -3240,13 +3312,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                 @Override
                 public void afterTextChanged(Editable editable) {
                     typingComment[0] = editable.toString();
-                    setFeeLoading.run();
-                    if (cancelFetchFee[0] != null) {
-                        cancelFetchFee[0].run();
-                        cancelFetchFee[0] = null;
-                    }
-                    AndroidUtilities.cancelRunOnUIThread(fetchFee);
-                    AndroidUtilities.runOnUIThread(fetchFee, 1000);
+                    refreshFee.run();
                 }
                 @Override
                 public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {}
@@ -3305,13 +3371,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                     }
 
                     if (!TextUtils.isEmpty(typingComment[0])) {
-                        setFeeLoading.run();
-                        if (cancelFetchFee[0] != null) {
-                            cancelFetchFee[0].run();
-                            cancelFetchFee[0] = null;
-                        }
-                        AndroidUtilities.cancelRunOnUIThread(fetchFee);
-                        AndroidUtilities.runOnUIThread(fetchFee, 1000);
+                        refreshFee.run();
                     }
                 });
                 editTextContainer.addView(lockViewContainer, LayoutHelper.createFrame(44, 44, Gravity.RIGHT | Gravity.BOTTOM));
@@ -3321,7 +3381,6 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             commentEditText = null;
         }
 
-        final ButtonWithCounterView okButton = new ButtonWithCounterView(context, resourceProvider).setRound();
         okButton.setText(getString(R.string.OK));
         layout.addView(okButton, LayoutHelper.createLinear(
             LayoutHelper.MATCH_PARENT, 48, 14, 14, 14, 14
@@ -3364,7 +3423,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                     amountText.setSpan(new RelativeSizeSpan(30f / 40f), amountEnd, amountText.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
                 amountView.setText(amountText);
-                final CharSequence currency = GramWallet.getInstance(currentAccount).formatCurrency(amount);
+                final CharSequence currency = transactionWallet.formatCurrency(amount);
                 if (unsettled) {
                     final SpannableStringBuilder status = new SpannableStringBuilder(t.failed
                             ? LocaleController.getString(R.string.WalletFailed)
@@ -3388,6 +3447,10 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             }
 
             table.clear();
+            if (preview) {
+                table.addRow(getString(R.string.WalletChain), getString(transactionWallet.isTestnet()
+                        ? R.string.WalletChainTestnet : R.string.WalletChainMainnet));
+            }
             if (t.peer instanceof TL_wallet.walletTransactionPeerUser) {
                 final TL_wallet.walletTransactionPeerUser peer = (TL_wallet.walletTransactionPeerUser) t.peer;
                 final TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(peer.user_id);
@@ -3404,7 +3467,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                         sheet[0].setOnDismissListener(dialog -> {
                             final BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                             if (lastFragment == null) return;
-                            lastFragment.presentFragment(new WalletSendEnterAmount(user));
+                            lastFragment.presentFragment(new WalletSendEnterAmount(transactionWallet, user));
                         });
                         sheet[0].dismiss();
                     });
@@ -3414,7 +3477,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                         sheet[0].setOnDismissListener(dialog -> {
                             final BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                             if (lastFragment == null) return;
-                            lastFragment.presentFragment(user != null ? new WalletSendEnterAmount(user) : new WalletSendEnterAmount(peer.address).setRecipientDomain(peer.domain));
+                            lastFragment.presentFragment(user != null ? new WalletSendEnterAmount(transactionWallet, user) : new WalletSendEnterAmount(transactionWallet, peer.address).setRecipientDomain(peer.domain));
                         });
                         sheet[0].dismiss();
                     });
@@ -3438,7 +3501,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                         sheet[0].setOnDismissListener(dialog -> {
                             final BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                             if (lastFragment == null) return;
-                            lastFragment.presentFragment(new WalletSendEnterAmount(peer.address).setRecipientDomain(peer.domain));
+                            lastFragment.presentFragment(new WalletSendEnterAmount(transactionWallet, peer.address).setRecipientDomain(peer.domain));
                         });
                         sheet[0].dismiss();
                     });
@@ -3451,14 +3514,14 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                             sheet[0].setOnDismissListener(dialog -> {
                                 final BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                                 if (lastFragment == null) return;
-                                lastFragment.presentFragment(new WalletSendEnterAmount(peer.address).setRecipientDomain(peer.domain));
+                                lastFragment.presentFragment(new WalletSendEnterAmount(transactionWallet, peer.address).setRecipientDomain(peer.domain));
                             });
                             sheet[0].dismiss();
                         }, LocaleController.getString(R.string.WalletSend), onSend != null ? null : () -> {
                             sheet[0].setOnDismissListener(dialog -> {
                                 final BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                                 if (lastFragment == null) return;
-                                lastFragment.presentFragment(new WalletSendEnterAmount(peer.address).setRecipientDomain(peer.domain));
+                                lastFragment.presentFragment(new WalletSendEnterAmount(transactionWallet, peer.address).setRecipientDomain(peer.domain));
                             });
                             sheet[0].dismiss();
                         });
@@ -3513,7 +3576,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                     sheet[0].setOnDismissListener(dialog -> {
                         final BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                         if (lastFragment == null) return;
-                        lastFragment.presentFragment(new WalletSendEnterAmount(peer.address));
+                        lastFragment.presentFragment(new WalletSendEnterAmount(transactionWallet, peer.address));
                     });
                     sheet[0].dismiss();
                 });
@@ -3530,24 +3593,29 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                 table.addRow(LocaleController.getString(R.string.WalletFee), feeString, "?", () -> {
                     new AlertDialog.Builder(context, resourceProvider)
                         .setTitle(LocaleController.getString(R.string.WalletNetworkFee))
-                        .setMessage(AndroidUtilities.replaceTags(LocaleController.formatSpannable(R.string.WalletNetworkFeeInfo, GramWallet.getInstance(currentAccount).formatCurrency(fee, true))))
+                        .setMessage(AndroidUtilities.replaceTags(LocaleController.formatSpannable(R.string.WalletNetworkFeeInfo, transactionWallet.formatCurrency(fee, true))))
                         .setPositiveButton(LocaleController.getString(R.string.WalletOK), null)
                         .show();
                 });
-            } else if (fee > 0 || t.nft != null || t.preview) {
+            } else if (preview || fee > 0 || t.nft != null || t.preview) {
                 feeView[0] = new TextView(context);
                 feeView[0].setGravity(Gravity.CENTER_VERTICAL);
                 feeView[0].setIncludeFontPadding(false);
                 feeView[0].setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
                 ThemeBind.textColor(feeView[0], unsettled ? Theme.key_windowBackgroundWhiteGrayText2 : Theme.key_windowBackgroundWhiteBlackText, resourceProvider);
-                if (t.preview && fee <= 0) {
+                if (preview) {
+                    feeView[0].setOnClickListener(v -> {
+                        if (feeFailed[0]) refreshFee.run();
+                    });
+                    updateFee.run();
+                } else if (t.preview && fee <= 0) {
                     if (feeViewLoading[0] == null) {
                         feeViewLoading[0] = new SpannableString(getString(R.string.Loading));
                         feeViewLoading[0].setSpan(new LoadingSpan(feeView[0], dp(150)), 0, feeViewLoading[0].length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     }
                     feeView[0].setText(feeViewLoading[0]);
                 } else {
-                    feeView[0].setText(formatTransactionFee(currentAccount, fee, resourceProvider));
+                    feeView[0].setText(formatTransactionFee(transactionWallet, fee, resourceProvider));
                 }
                 table.addRow(LocaleController.getString(R.string.WalletFee), feeView[0]);
             }
@@ -3566,7 +3634,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                 @Override
                 public void didReceivedNotification(int id, int account, Object... args) {
                     if (id == NotificationCenter.walletUpdate || id == NotificationCenter.walletTransactionsUpdate) {
-                        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+                        final GramWallet wallet = transactionWallet;
                         final GramWallet.TransactionsList transactions = wallet.getTransactions();
                         TL_wallet.walletTransaction newTransaction = null;
                         for (TL_wallet.walletTransaction t : transactions.allTransactions) {
@@ -3583,7 +3651,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             };
 
             if (initialTransaction.preview) {
-                GramWallet.getInstance(currentAccount).getTransaction(initialTransaction.id, t -> {
+                transactionWallet.getTransaction(initialTransaction.id, t -> {
                     if (t == null) return;
                     t.incoming = initialTransaction.incoming;
                     t.peer = initialTransaction.peer;
@@ -3597,6 +3665,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             @Override
             public void onViewAttachedToWindow(View v) {
                 update.run(transaction[0]);
+                if (preview && feeLoading[0]) refreshFee.run();
                 if (listener != null) {
                     NotificationCenter.getInstance(currentAccount).addWeakObserver(listener, NotificationCenter.walletUpdate);
                     NotificationCenter.getInstance(currentAccount).addWeakObserver(listener, NotificationCenter.walletTransactionsUpdate);
@@ -3608,6 +3677,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
 
             @Override
             public void onViewDetachedFromWindow(View v) {
+                cancelFee.run();
                 if (listener != null) {
                     NotificationCenter.getInstance(currentAccount).removeObserver(listener, NotificationCenter.walletUpdate);
                     NotificationCenter.getInstance(currentAccount).removeObserver(listener, NotificationCenter.walletTransactionsUpdate);
@@ -3620,7 +3690,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                     ? TextUtils.isEmpty(T.nft.name) ? LocaleController.getString(R.string.WalletCollectible) : T.nft.name
                         : GramWallet.formatGramsWithUnit(Math.abs(initialTransaction.amount))));
             okButton.setOnClickListener(v -> {
-                if (okButton.isLoading()) return;
+                if (okButton.isLoading() || feeLoading[0] || feeFailed[0]) return;
                 if (commentEditText != null && commentEditText.getText().toString().getBytes(StandardCharsets.UTF_8).length > 960) {
                     AndroidUtilities.shakeViewSpring(commentEditText);
                     return;
@@ -3658,7 +3728,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
                 options.add(
                     R.drawable.msg_search,
                     LocaleController.getString(R.string.WalletViewInExplorer),
-                    () -> openTransactionInExplorer(context, currentAccount, transaction[0].tx_hash)
+                    () -> openTransactionInExplorer(context, transactionWallet.isTestnet(), transaction[0].tx_hash)
                 );
             }
             options.add(R.drawable.wallet_help, LocaleController.getString(R.string.WalletWhatIsGram), () -> {
@@ -3671,20 +3741,18 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         return layout;
     }
 
-    private static void openTransactionInExplorer(Context context, int currentAccount, String hash) {
-        if (TextUtils.isEmpty(hash)) {
-            return;
-        }
-        String baseUrl = MessagesController.getInstance(currentAccount).config.tonBlockchainExplorerUrl.get();
-        if (TextUtils.isEmpty(baseUrl)) {
-            baseUrl = "https://tonviewer.com/";
-        } else if (!baseUrl.endsWith("/")) {
-            baseUrl += "/";
-        }
-        Browser.openUrlInSystemBrowser(
-                context,
-                baseUrl + "transaction/" + Uri.encode(hash)
-        );
+    private static GramWallet walletForTransaction(int account, TL_wallet.walletTransaction transaction) {
+        final boolean testnet = transaction.peer == null || transaction.peer.address == null
+                || transaction.peer.address.indexOf(':') >= 0
+                || !WalletEngine2.isValidAddress(transaction.peer.address)
+                || WalletEngine2.isTestnetAddress(transaction.peer.address);
+        return GramWallet.getInstance(account, testnet);
+    }
+
+    private static void openTransactionInExplorer(Context context, boolean testnet, String hash) {
+        if (TextUtils.isEmpty(hash)) return;
+        final String baseUrl = testnet ? "https://testnet.tonscan.org/" : "https://tonviewer.com/";
+        Browser.openUrlInSystemBrowser(context, baseUrl + "transaction/" + Uri.encode(hash));
     }
 
     private static CharSequence formatTransactionAmount(long nanotons, boolean recolorIcon) {
@@ -3713,6 +3781,10 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
     }
 
     public static CharSequence formatTransactionFee(int currentAccount, long nanotons, Theme.ResourcesProvider resourceProvider) {
+        return formatTransactionFee(GramWallet.getInstance(currentAccount), nanotons, resourceProvider);
+    }
+
+    private static CharSequence formatTransactionFee(GramWallet wallet, long nanotons, Theme.ResourcesProvider resourceProvider) {
         final SpannableStringBuilder fee = new SpannableStringBuilder("G ");
         final ColoredImageSpan icon = new ColoredImageSpan(R.drawable.wallet_gram_small, ColoredImageSpan.ALIGN_CENTER);
         icon.recolorDrawable = false;
@@ -3722,7 +3794,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             .movePointLeft(9)
             .stripTrailingZeros()
             .toPlainString());
-        final CharSequence currencyAmount = GramWallet.getInstance(currentAccount).formatCurrency(nanotons, true);
+        final CharSequence currencyAmount = wallet.formatCurrency(nanotons, true);
         if (!TextUtils.isEmpty(currencyAmount)) {
             final int approximationStart = fee.length();
             fee.append("  ~ ").append(currencyAmount);
@@ -3784,9 +3856,12 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
     }
 
     private void update() {
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
         updateWalletTopPanel();
         sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+        final boolean canCreate = !wallet.isTestnet() && wallet.hasNoWallet();
+        addFundsButton.setEnabled(wallet.isReady() || canCreate);
+        addFundsButton.setText(getString(canCreate ? R.string.WalletCreateNew : R.string.WalletAddFunds));
         if (!wallet.isReady()) {
             balanceView.setText(loading(0));
             usdBalanceView.setText(loading(1));
@@ -3857,7 +3932,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         sb.setSpan(balanceGramLabelSpan, from, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         balanceView.setText(sb);
 
-        final CharSequence currencyText = GramWallet.getInstance(currentAccount).formatCurrency(nanotons);
+        final CharSequence currencyText = screenWallet().formatCurrency(nanotons);
         if (TextUtils.isEmpty(currencyText)) {
             usdBalanceView.setText(loading(1));
         } else {
@@ -3979,7 +4054,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
 
     private void updateWalletTopPanel() {
         if (walletTopPanel == null) return;
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
         final boolean animated = walletTopPanel.isAttachedToWindow() && walletTopPanel.isLaidOut();
         walletTopPanel.setViewVisible(waltButton, wallet.hasWaltBalance(), animated);
         final long previousWalletsBalance = wallet.getBalanceOfPreviousWallets();
@@ -4040,7 +4115,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         final GramWalletStaking staking = GramWalletStaking.getInstance(currentAccount);
         final boolean show = shouldShowStakingCard();
         if (show && stakingCard != null) {
-            stakingCard.set(staking.getInfo(), GramWallet.getInstance(currentAccount).getBalance(), staking.isUpdating());
+            stakingCard.set(staking.getInfo(), screenWallet().getBalance(), staking.isUpdating());
         }
         updateWalletTopPanel();
         if (show != stakingCardShown && listView != null && listView.adapter != null) {
@@ -4050,7 +4125,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
         updateWalletTopPanel();
         // Keep a stable item even when empty, so visibility changes animate its
         // height instead of inserting/removing rows and shifting adapter positions.
@@ -4156,8 +4231,8 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         if (simpleActionBar != null) {
             simpleActionBar.post(this::attachBalanceOverlay);
         }
-        GramWallet.getInstance(currentAccount).invalidateState();
-        if (nftsList != null && GramWallet.getInstance(currentAccount).isReady()) nftsList.invalidate();
+        screenWallet().invalidateState();
+        if (nftsList != null && screenWallet().isReady()) nftsList.invalidate();
         update();
         if (listView != null) {
             updateHistory(true);
@@ -4174,7 +4249,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
         getNotificationCenter().addWeakObserver(this, NotificationCenter.walletTransactionsUpdate);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.walletStakingUpdate);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didSetOrRemoveTwoStepPassword);
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
         nftsList = wallet.getCollectibles();
         nftsList.subscribe(onNftsChanged);
         if (cancelListen != null) cancelListen.run();
@@ -4289,7 +4364,7 @@ public class WalletActivity extends UniversalFragment implements NotificationCen
             return;
         }
         if (item.object instanceof TL_wallet.walletTransaction) {
-            openTransactionSheet(getContext(), currentAccount, (TL_wallet.walletTransaction) item.object, null, null, getResourceProvider());
+            openTransactionSheet(getContext(), screenWallet(), (TL_wallet.walletTransaction) item.object, null, null, null, null, getResourceProvider());
         }
     }
 

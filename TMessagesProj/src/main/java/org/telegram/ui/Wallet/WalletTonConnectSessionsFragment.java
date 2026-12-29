@@ -46,6 +46,19 @@ import java.util.ArrayList;
 import java.util.HashSet;
 
 public class WalletTonConnectSessionsFragment extends UniversalFragment implements NotificationCenter.NotificationCenterDelegate {
+    private GramWallet boundWallet;
+
+    private GramWallet screenWallet() {
+        if (boundWallet == null) boundWallet = GramWallet.getInstance(currentAccount);
+        return boundWallet;
+    }
+
+    WalletTonConnectSessionsFragment useWallet(GramWallet wallet) {
+        setCurrentAccount(wallet.currentAccount);
+        boundWallet = wallet;
+        return this;
+    }
+
 
     public WalletTonConnectSessionsFragment() {
 
@@ -91,7 +104,7 @@ public class WalletTonConnectSessionsFragment extends UniversalFragment implemen
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
         if (!wallet.tonConnect.sessions.isEmpty()) {
             items.add(UItem.asHeader(LocaleController.getString(R.string.WalletActiveConnections)));
         }
@@ -109,7 +122,7 @@ public class WalletTonConnectSessionsFragment extends UniversalFragment implemen
         if (item.object instanceof TL_wallet.tonConnectSession) {;
             final TL_wallet.tonConnectSession session = (TL_wallet.tonConnectSession) item.object;
             openSessionSheet(getContext(), session, getResourceProvider(), done -> {
-                GramWallet.getInstance(currentAccount).tonConnect.disconnectSession(session, done);
+                screenWallet().tonConnect.disconnectSession(session, done);
             });
         }
     }

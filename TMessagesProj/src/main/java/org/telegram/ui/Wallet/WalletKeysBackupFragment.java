@@ -69,6 +69,19 @@ import java.util.List;
 import java.util.HashSet;
 
 public class WalletKeysBackupFragment extends UniversalFragment implements NotificationCenter.NotificationCenterDelegate {
+    private GramWallet boundWallet;
+
+    private GramWallet screenWallet() {
+        if (boundWallet == null) boundWallet = GramWallet.getInstance(currentAccount);
+        return boundWallet;
+    }
+
+    WalletKeysBackupFragment useWallet(GramWallet wallet) {
+        setCurrentAccount(wallet.currentAccount);
+        boundWallet = wallet;
+        return this;
+    }
+
 
     private final ArrayList<GramWallet.PreparedDisableBackup> preparedBackups = new ArrayList<>();
     private boolean destroyed;
@@ -121,7 +134,7 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = screenWallet();
 
         if (wallet.canExportPhrase() || wallet.cantAccessWallet()) {
             items.add(UItem.asHeader(LocaleController.getString(R.string.WalletRecoveryPhraseLearnTitle)));
@@ -391,13 +404,13 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == BTN_RECOVERY_PHRASE) {
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
             if (wallet.cantAccessWallet()) {
-                presentFragment(new WalletImportFragment().setMatchPublicKey(wallet.getPublicKey()));
+                presentFragment(new WalletImportFragment().useWallet(screenWallet()).setMatchPublicKey(wallet.getPublicKey()));
                 return;
             }
             showRecoveryPhraseLearnAlert(getContext(), getResourceProvider(), done -> {
-                GramWallet.getInstance(currentAccount).getSecretPhrase(true, false, (words, error) -> {
+                screenWallet().getSecretPhrase(true, false, (words, error) -> {
                     if (error != null) {
                         done.run(error);
                         return;
@@ -412,7 +425,7 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
             });
             return;
         } else if (item.id == BTN_DISABLE_BACKUP) {
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
 
             final AlertDialog progressDialog = new AlertDialog(getContext(), AlertDialog.ALERT_TYPE_SPINNER);
             progressDialog.showDelayed(500);
@@ -561,7 +574,7 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
                 dialog.makeRed(AlertDialog.BUTTON_POSITIVE);
             });
         } else if (item.id == BTN_ENABLE_BACKUP) {
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
             wallet.enableBackup(error -> {
                 if (error != null) {
                     BulletinFactory.of(this).showForError(error);
@@ -582,7 +595,7 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
                 BuildVars.DEBUG_PRIVATE_VERSION ? LocaleController.getString(R.string.WalletSaveOnDevice) : null,
                 LocaleController.getString(R.string.WalletDeleteAnyway),
                 saveLocally -> {
-                    final GramWallet wallet = GramWallet.getInstance(currentAccount);
+                    final GramWallet wallet = screenWallet();
                     final Runnable replaceWallet = () -> {
                         new AlertDialog.Builder(getContext(), getResourceProvider())
                             .setTitle(LocaleController.getString(R.string.WalletReplaceWalletTitle))
@@ -613,7 +626,7 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
                             })
                             .setNegativeButton(LocaleController.getString(R.string.WalletImportExisting), (di2, w2) -> {
                                 di2.dismiss();
-                                presentFragment(new WalletImportFragment().setWipe(!saveLocally));
+                                presentFragment(new WalletImportFragment().useWallet(screenWallet()).setWipe(!saveLocally));
                             })
                             .show();
                     };
@@ -630,7 +643,7 @@ public class WalletKeysBackupFragment extends UniversalFragment implements Notif
             ).makeRed(AlertDialog.BUTTON_POSITIVE);
         } else if (item.instanceOf(LocalWalletCell.Factory.class)) {
             final String address = item.text.toString();
-            final GramWallet wallet = GramWallet.getInstance(currentAccount);
+            final GramWallet wallet = screenWallet();
             final GramWalletStorage storage = new GramWalletStorage(getContext(), currentAccount, address);
             showRecoveryPhraseLearnAlert(getContext(), getResourceProvider(), done -> {
                 wallet.getAddressBalanceAndPublicKey(address, info -> {

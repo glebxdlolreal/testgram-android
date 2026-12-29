@@ -43,6 +43,7 @@ public class WalletEngine2 implements AutoCloseable {
 
     public final int currentAccount;
     public final String address;
+    public final boolean testnet;
     public final byte[] publicKey;
 
     private long ptr;
@@ -118,13 +119,13 @@ public class WalletEngine2 implements AutoCloseable {
      * Call off the UI thread. No network access or persistent storage is used.
      * Throws IllegalArgumentException for an invalid or unsupported phrase.
      */
-    public static String secretPhraseToAddress(SecretPhrase secretPhrase) {
+    public static String secretPhraseToAddress(SecretPhrase secretPhrase, boolean testnet) {
         if (secretPhrase == null || secretPhrase.isEmpty()) {
             throw new IllegalArgumentException("Recovery phrase is required");
         }
         byte[] bytes = secretPhrase.copyBytes();
         try {
-            return nativeSecretPhraseToAddress(bytes);
+            return nativeSecretPhraseToAddress(bytes, testnet);
         } finally {
             Arrays.fill(bytes, (byte) 0);
         }
@@ -143,6 +144,7 @@ public class WalletEngine2 implements AutoCloseable {
         parameters.put("clientId", session.client_id);
         parameters.put("walletPublicKey", Base64.encodeToString(publicKey, Base64.NO_WRAP));
         parameters.put("walletAddress", address);
+        parameters.put("testnet", isTestnetAddress(address));
         byte[] phrase = secretPhrase.copyBytes();
         byte[] output = null;
         try {
@@ -158,7 +160,7 @@ public class WalletEngine2 implements AutoCloseable {
 
     static boolean sameTonConnectAddress(String first, String second) {
         return isValidAddress(first) && isValidAddress(second)
-                && nativeTransactionAddress(first).equals(nativeTransactionAddress(second));
+                && nativeTransactionAddress(first, false).equals(nativeTransactionAddress(second, false));
     }
 
     void previewTonConnect(GramWalletTonConnect.Transaction request, Utilities.Callback2<TL_wallet.walletTransaction, String> callback) {
@@ -326,16 +328,16 @@ public class WalletEngine2 implements AutoCloseable {
      * Pass the exact challenge domain and payload, and server-adjusted Unix seconds.
      * The caller handles challenge expiry and obtains a new challenge for each submission.
      */
-    public static ImportedWalletProof createImportProof(SecretPhrase phrase, String domain, String payload, int timestamp) {
-        return createProof(phrase, domain, payload, timestamp, true);
+    public static ImportedWalletProof createImportProof(SecretPhrase phrase, String domain, String payload, int timestamp, boolean testnet) {
+        return createProof(phrase, domain, payload, timestamp, true, testnet);
     }
 
     /** Signs an existing wallet's address-bound proof with its current signing key. */
-    public static ImportedWalletProof createOwnershipProof(SecretPhrase phrase, String domain, String payload, int timestamp) {
-        return createProof(phrase, domain, payload, timestamp, false);
+    public static ImportedWalletProof createOwnershipProof(SecretPhrase phrase, String domain, String payload, int timestamp, boolean testnet) {
+        return createProof(phrase, domain, payload, timestamp, false, testnet);
     }
 
-    private static ImportedWalletProof createProof(SecretPhrase phrase, String domain, String payload, int timestamp, boolean forImport) {
+    private static ImportedWalletProof createProof(SecretPhrase phrase, String domain, String payload, int timestamp, boolean forImport, boolean testnet) {
         if (phrase == null || phrase.isEmpty()) {
             throw new IllegalArgumentException("Recovery phrase is required");
         }
@@ -345,7 +347,7 @@ public class WalletEngine2 implements AutoCloseable {
         byte[] bytes = phrase.copyBytes();
         try {
             return nativeCreateImportProof(bytes, domain.getBytes(StandardCharsets.UTF_8),
-                    payload.getBytes(StandardCharsets.UTF_8), timestamp, forImport);
+                    payload.getBytes(StandardCharsets.UTF_8), timestamp, forImport, testnet);
         } finally {
             Arrays.fill(bytes, (byte) 0);
         }
@@ -359,7 +361,7 @@ public class WalletEngine2 implements AutoCloseable {
      * Throws IllegalArgumentException for invalid inputs and IllegalStateException if
      * authentication/decryption fails. Never returns unauthenticated plaintext.
      */
-    public static String decryptComment(SecretPhrase secretPhrase, String senderAddress, String encryptedComment) {
+    public static String decryptComment(SecretPhrase secretPhrase, String senderAddress, String encryptedComment, boolean testnet) {
         if (secretPhrase == null || secretPhrase.isEmpty()) {
             throw new IllegalArgumentException("Recovery phrase is required");
         }
@@ -371,7 +373,7 @@ public class WalletEngine2 implements AutoCloseable {
         byte[] phrase = secretPhrase.copyBytes();
         byte[] plaintext = null;
         try {
-            plaintext = nativeDecryptRawComment(phrase, senderAddress, body);
+            plaintext = nativeDecryptRawComment(phrase, senderAddress, body, testnet);
             return new String(plaintext, StandardCharsets.UTF_8);
         } finally {
             Arrays.fill(phrase, (byte) 0);
@@ -431,27 +433,33 @@ public class WalletEngine2 implements AutoCloseable {
         return address != null && !address.isEmpty() && nativeIsValidAddress(address);
     }
 
-    /** Checks a transfer destination, rejecting friendly addresses marked as testnet-only. */
-    public static boolean isValidRecipientAddress(@Nullable String address) {
-        if (!isValidAddress(address)) return false;
-        // Raw addresses do not carry a network flag.
-        if (address.indexOf(':') >= 0) return true;
+    /** Raw addresses carry no network marker; the source wallet determines their network. */
+    public static boolean isTestnetAddress(@Nullable String address) {
+        if (!isValidAddress(address) || address.indexOf(':') >= 0) return false;
         final byte[] decoded = Base64.decode(address.replace('-', '+').replace('_', '/'), Base64.NO_WRAP);
-        return (decoded[0] & 0x80) == 0;
+        return (decoded[0] & 0x80) != 0;
     }
 
-    /** Formats a validated address as a non-bounceable, user-friendly mainnet address. */
-    static String toUserFriendlyAddress(String address) {
-        return nativeTransactionAddress(address);
+    public static boolean isValidRecipientAddress(@Nullable String address, boolean testnet) {
+        return isValidAddress(address) && (testnet || !isTestnetAddress(address));
     }
 
-    public WalletEngine2(int currentAccount, String address, byte[] publicKey) {
+    static String networkId(String address) {
+        return isTestnetAddress(address) ? "-3" : "-239";
+    }
+
+    static String toUserFriendlyAddress(String address, boolean testnet) {
+        return nativeTransactionAddress(address, testnet);
+    }
+
+    public WalletEngine2(int currentAccount, String address, byte[] publicKey, boolean testnet) {
         this.currentAccount = currentAccount;
         this.address = address;
+        this.testnet = testnet;
         this.publicKey = publicKey.clone();
-        transport = new HttpTransport(currentAccount);
+        transport = new HttpTransport(currentAccount, testnet);
         ptr = nativeCreate(currentAccount, address, this.publicKey, transport,
-            ApplicationLoader.applicationContext.getNoBackupFilesDir().getAbsolutePath() + "/wallet-engine");
+            ApplicationLoader.applicationContext.getNoBackupFilesDir().getAbsolutePath() + "/wallet-engine", testnet);
     }
 
     /** Returns the current balance in nanograms, or an error, on the UI thread. */
@@ -774,7 +782,7 @@ public class WalletEngine2 implements AutoCloseable {
             worker.execute(() -> {
                 TL_wallet.walletTransaction transaction = null;
                 try {
-                    final String url = "https://toncenter.com/api/v3/transactions?hash="
+                    final String url = (testnet ? "https://testnet.toncenter.com" : "https://toncenter.com") + "/api/v3/transactions?hash="
                         + URLEncoder.encode(tx_hash, "UTF-8") + "&limit=1";
                     final byte[] response = transport.execute(
                         nextAuxiliaryRequestId--, url, false, new byte[0], 15000);
@@ -995,7 +1003,7 @@ public class WalletEngine2 implements AutoCloseable {
                 String error = null;
                 try {
                     final String encodedHash = URLEncoder.encode(transactionTxHash, "UTF-8");
-                    final String url = "https://toncenter.com/api/v3/transactions?hash="
+                    final String url = (testnet ? "https://testnet.toncenter.com" : "https://toncenter.com") + "/api/v3/transactions?hash="
                         + encodedHash + "&limit=1";
                     final byte[] response = transport.execute(
                         nextAuxiliaryRequestId--, url, false, new byte[0], 15000);
@@ -1377,10 +1385,10 @@ public class WalletEngine2 implements AutoCloseable {
         });
     }
 
-    private static native long nativeCreate(int currentAccount, String address, byte[] publicKey, HttpTransport transport, String journalDirectory);
+    private static native long nativeCreate(int currentAccount, String address, byte[] publicKey, HttpTransport transport, String journalDirectory, boolean testnet);
     private static native TL_wallet.walletTransaction nativeEmulateSend(long handle, String address, long amount, byte[] comment, boolean comment_encrypted);
     private static native byte[] nativeDecryptComment(long handle, byte[] phrase, String sender, String body);
-    private static native byte[] nativeDecryptRawComment(byte[] phrase, String sender, String body);
+    private static native byte[] nativeDecryptRawComment(byte[] phrase, String sender, String body, boolean testnet);
     private static native TL_wallet.walletTransaction nativeSend(long handle, byte[] phrase, String address, long amount, byte[] comment, byte[] comment_recipient_public_key, String operationId, SendCallbacks callbacks);
     @Keep
     private static class PreparedSend {
@@ -1440,16 +1448,16 @@ public class WalletEngine2 implements AutoCloseable {
     private static native long nativeBalance(long handle);
     private static native void nativeClose(long handle);
     private static native byte[] nativeSecretPhraseToPublicKey(byte[] secretPhrase);
-    private static native String nativeSecretPhraseToAddress(byte[] secretPhrase);
-    private static native ImportedWalletProof nativeCreateImportProof(byte[] phrase, byte[] domain, byte[] payload, int timestamp, boolean forImport);
+    private static native String nativeSecretPhraseToAddress(byte[] secretPhrase, boolean testnet);
+    private static native ImportedWalletProof nativeCreateImportProof(byte[] phrase, byte[] domain, byte[] payload, int timestamp, boolean forImport, boolean testnet);
     private static native boolean nativeIsValidAddress(String address);
-    private static native String nativeTransactionAddress(String address);
+    private static native String nativeTransactionAddress(String address, boolean testnet);
 
     @Keep
     private static TL_wallet.walletTransaction createTransaction(String address, long amount) {
         TL_wallet.walletTransaction transaction = new TL_wallet.walletTransaction();
         TL_wallet.walletTransactionPeerAddress peer = new TL_wallet.walletTransactionPeerAddress();
-        peer.address = nativeTransactionAddress(address);
+        peer.address = nativeTransactionAddress(address, isTestnetAddress(address));
         transaction.peer = peer;
         transaction.amount = amount;
         // id, tx_hash and date are unknown until a server/on-chain transaction is observed.
@@ -1552,8 +1560,11 @@ public class WalletEngine2 implements AutoCloseable {
             }
         }
 
-        public HttpTransport(int currentAccount) {
+        private final boolean testnet;
+
+        public HttpTransport(int currentAccount, boolean testnet) {
             this.currentAccount = currentAccount;
+            this.testnet = testnet;
         }
 
         @Keep
@@ -1564,7 +1575,7 @@ public class WalletEngine2 implements AutoCloseable {
             } catch (IllegalArgumentException e) {
                 throw new HostException(4);
             }
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || !"toncenter.com".equalsIgnoreCase(uri.getHost())
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || !(testnet ? "testnet.toncenter.com" : "toncenter.com").equalsIgnoreCase(uri.getHost())
                 || uri.getRawUserInfo() != null || uri.getRawFragment() != null
                 || (uri.getPort() != -1 && uri.getPort() != 443) || timeoutMs <= 0) {
                 throw new HostException(4);
@@ -1580,7 +1591,7 @@ public class WalletEngine2 implements AutoCloseable {
                 synchronized (pending) {
                     if (closed) throw new HostException(6);
                     pending.put(id, call);
-                    call.token = getConnectionsManager().sendRequestTyped(request, Runnable::run, (response, error) -> {
+                    call.token = getConnectionsManager().sendRequestTyped(WalletNetwork.request(testnet, request), Runnable::run, (response, error) -> {
                         if (error != null) {
                             call.complete(null, new HostException(3));
                         } else if (response == null || response.response == null || response.response.data == null) {

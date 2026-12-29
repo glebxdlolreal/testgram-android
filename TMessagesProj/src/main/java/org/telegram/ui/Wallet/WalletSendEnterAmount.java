@@ -924,7 +924,6 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
     private TextView feeView;
     private SpannableString feeViewLoading;
     private boolean feeVisible;
-    private boolean hasEnteredAmount;
     private float feeVisibilityProgress;
     private ValueAnimator feeVisibilityAnimator;
     private LinearLayout bottomContainer;
@@ -942,12 +941,20 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
     private int keyboardInset;
     private boolean inputInCurrency;
 
+    private final GramWallet boundWallet;
+
     public WalletSendEnterAmount(TLRPC.User user) {
+        this(GramWallet.getInstance(UserConfig.selectedAccount), user);
+    }
+
+    WalletSendEnterAmount(GramWallet wallet, TLRPC.User user) {
+        setCurrentAccount(wallet.currentAccount);
+        boundWallet = wallet;
         this.recipientUser = user;
         this.recipientAddress = null;
 
         loadingRecipient = true;
-        GramWallet.getInstance(currentAccount).resolveWallet(user, true, (w, error) -> {
+        boundWallet.resolveWallet(user, true, (w, error) -> {
             loadingRecipient = false;
             if (TextUtils.equals(error, "WALLET_USER_UNAVAILABLE")) {
                 // server shows alert already
@@ -972,13 +979,18 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
     }
 
     public WalletSendEnterAmount(int account, String address) {
-        setCurrentAccount(account);
+        this(GramWallet.getInstance(account), address);
+    }
+
+    WalletSendEnterAmount(GramWallet wallet, String address) {
+        setCurrentAccount(wallet.currentAccount);
+        boundWallet = wallet;
         this.recipientUser = null;
         this.recipientAddress = address;
         loadFee();
 
         loadingRecipient = true;
-        GramWallet.getInstance(currentAccount).resolveWallet(address, (w, error) -> {
+        boundWallet.resolveWallet(address, (w, error) -> {
             loadingRecipient = false;
             recipient = w;
             if (w != null && w.user_id != 0) {
@@ -1174,7 +1186,7 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
         usdView = new AnimatedTextView(context, false, true, true, true, true);
         usdView.setAnimationProperties(.35f, 0, 320, 3.5f, CubicBezierInterpolator.EASE_OUT_QUINT);
         usdView.setScaleProperty(0.25f);
-        usdView.setText(getCurrencyPreviewText(GramWallet.getInstance(currentAccount), 0));
+        usdView.setText(getCurrencyPreviewText(boundWallet, 0));
         ThemeBind.textColor(usdView, ThemeBind.blendOver(Theme.key_windowBackgroundWhite, Theme.key_windowBackgroundWhiteGrayText2), getResourceProvider());
         usdView.setTextSize(dp(14));
         usdView.setTypeface(AndroidUtilities.getTypeface("fonts/gram.ttf"));
@@ -1316,6 +1328,12 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
         feeView.setGravity(Gravity.CENTER);
         feeView.setPadding(0, dp(4), 0, dp(4));
         feeView.setVisibility(View.GONE);
+        feeView.setOnClickListener(v -> {
+            if (!feeFailed) return;
+            feeAmount = 0;
+            updateAmount();
+        });
+        feeView.setClickable(false);
         bottomContainer.addView(feeView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.FILL_HORIZONTAL, 16, 0, 16, 0));
         feeViewLoading = new SpannableString(getString(R.string.Loading));
         feeViewLoading.setSpan(new LoadingSpan(feeView, dp(80)), 0, feeViewLoading.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1447,24 +1465,65 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
             .start();
     }
 
+    private long feeAmount;
+    private String feeAddress;
+    private String feeSource;
+    private String feeComment;
+    private byte[] feePublicKey;
+    private boolean feeFailed;
+    private boolean feeDestroyed;
+    private int feeGeneration;
+    private Runnable feeJob;
+    private Runnable cancelFeeRequest;
+
+    private boolean isGasless(GramWallet wallet) {
+        return wallet.isGaslessAvailable() && !GramWallet.addressEquals(wallet.getAddress(), getAddress());
+    }
+
+    private void cancelFee() {
+        feeGeneration++;
+        if (feeJob != null) AndroidUtilities.cancelRunOnUIThread(feeJob);
+        if (cancelFeeRequest != null) cancelFeeRequest.run();
+        feeJob = cancelFeeRequest = null;
+    }
+
     private void loadFee() {
-        if (!WalletEngine2.isValidRecipientAddress(getAddress())) return;
-
+        if (feeDestroyed || amountEdit == null) return;
+        final GramWallet wallet = boundWallet;
+        final String address = getAddress();
+        final String source = wallet.getAddress();
+        final long amount = getGramNanoAmount();
+        final String text = comment;
+        final byte[] publicKey = comment_encrypted ? getPublicKey() : null;
+        final boolean needed = !loadingRecipient && amount > 0 && amount <= wallet.getBalance()
+                && WalletEngine2.isValidRecipientAddress(address, WalletEngine2.isTestnetAddress(source))
+                && !isGasless(wallet);
+        if (needed && amount == feeAmount && TextUtils.equals(address, feeAddress)
+                && TextUtils.equals(source, feeSource) && TextUtils.equals(text, feeComment)
+                && java.util.Arrays.equals(publicKey, feePublicKey)) return;
+        cancelFee();
         fee = -1;
+        feeFailed = false;
+        feeAmount = needed ? amount : 0;
+        feeAddress = address;
+        feeSource = source;
+        feeComment = text;
+        feePublicKey = publicKey == null ? null : publicKey.clone();
+        if (needed) {
+            final int generation = feeGeneration;
+            feeJob = () -> {
+                feeJob = null;
+                cancelFeeRequest = wallet.emulateSend(address, amount, text, publicKey, (transaction, error) -> {
+                    if (generation != feeGeneration) return;
+                    cancelFeeRequest = null;
+                    feeFailed = transaction == null || error != null || transaction.fee < 0;
+                    if (!feeFailed) fee = transaction.fee;
+                    updateAmount();
+                });
+            };
+            AndroidUtilities.runOnUIThread(feeJob, 350);
+        }
         updateBalance();
-
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
-        if (
-            wallet.isGaslessAvailable() &&
-            !(GramWallet.addressEquals(wallet.getAddress(), getAddress())) &&
-            (recipientUser != null && TextUtils.isEmpty(recipientDomain))
-        ) return;
-        wallet.emulateSend(getAddress(), 0, comment, comment_encrypted ? getPublicKey() : null, (transaction, error) -> {
-            if (transaction != null) {
-                fee = transaction.fee;
-                updateBalance();
-            }
-        });
     }
 
     private void openAddCommentAlert() {
@@ -1621,6 +1680,8 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
 
     @Override
     public void onFragmentDestroy() {
+        feeDestroyed = true;
+        cancelFee();
         pendingAmountKeyboard = false;
         finishIntroAnimation();
         if (chatSendTransition != null) {
@@ -1839,7 +1900,7 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
     }
 
     private void updateInputModeViews() {
-        amountInput.setCurrency(GramWallet.getInstance(currentAccount), inputInCurrency);
+        amountInput.setCurrency(boundWallet, inputInCurrency);
     }
 
     private int getCurrencyAmountFractionDigits(BigDecimal currencyPerGram) {
@@ -1877,7 +1938,7 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
     }
 
     private BigDecimal getCurrencyPerGram() {
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = boundWallet;
         wallet.currencies.getCurrencies();
         final double currencyRate = wallet.currencies.getCurrencyRate();
         final double gramUsdRate = MessagesController.getInstance(currentAccount).config.tonUsdRate.get();
@@ -1894,11 +1955,11 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
         if (rate != null) {
             return rate.exp;
         }
-        return TextUtils.equals(GramWallet.getInstance(currentAccount).currencies.getCurrency(), "USD") ? 2 : 0;
+        return TextUtils.equals(boundWallet.currencies.getCurrency(), "USD") ? 2 : 0;
     }
 
     private TL_wallet.currencyRate getSelectedCurrencyRate() {
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = boundWallet;
         final TL_wallet.currencyRates rates = wallet.currencies.getCurrencies();
         if (rates == null) {
             return null;
@@ -1917,7 +1978,7 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
             return;
         }
 
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = boundWallet;
         final long balance = wallet.getBalance();
         final long amount = getGramNanoAmount();
         final long minAmount = MessagesController.getInstance(currentAccount).config.walletTransferMinNanos.get();
@@ -1930,14 +1991,17 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
             AndroidUtilities.shakeViewSpring(amountEdit, shakeDp = -shakeDp);
             return;
         }
+        loadFee();
+        final boolean affordable = amount <= balance && (fee < 0 || fee <= balance - amount);
         final boolean valid = (
-            WalletEngine2.isValidRecipientAddress(getAddress())
+            WalletEngine2.isValidRecipientAddress(getAddress(), WalletEngine2.isTestnetAddress(wallet.getAddress()))
             && !loadingRecipient
             && amount > 0
-            && amount <= balance
+            && affordable
+            && (fee >= 0 || isGasless(wallet))
         );
 
-        showError(!TextUtils.isEmpty(amountEdit.getText()) && amount > balance, true);
+        showError(!TextUtils.isEmpty(amountEdit.getText()) && !affordable, true);
 
         final String amountText = getGramsText();
         sendButton.setLoading(loadingRecipient || sendingToUser);
@@ -1984,10 +2048,12 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
 
     private void send() {
         if (!sendButton.isEnabled() || sendButton.isLoading()) return;
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
-        long _amount = getGramNanoAmount();
+        final GramWallet wallet = boundWallet;
+        final long _amount = getGramNanoAmount();
+        final String source = wallet.getAddress();
+        final boolean gasless = isGasless(wallet);
         final long balance = wallet.getBalance();
-        if (loadingRecipient || !WalletEngine2.isValidRecipientAddress(getAddress()) || _amount <= 0) {
+        if (loadingRecipient || !WalletEngine2.isValidRecipientAddress(getAddress(), WalletEngine2.isTestnetAddress(source)) || _amount <= 0) {
             return;
         }
         final long minAmount = MessagesController.getInstance(currentAccount).config.walletTransferMinNanos.get();
@@ -2000,13 +2066,10 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
             AndroidUtilities.shakeViewSpring(amountEdit, shakeDp = -shakeDp);
             return;
         }
-        if (_amount > balance) {
+        if (_amount > balance || (!gasless && (fee < 0 || fee > balance - _amount))) {
             BotWebViewVibrationEffect.APP_ERROR.vibrate();
             AndroidUtilities.shakeViewSpring(insufficientFundsView, shakeDp = -shakeDp);
             return;
-        }
-        if (fee >= 0 && _amount + fee > balance) {
-            _amount -= fee;
         }
         final long amount = _amount;
         hideAmountKeyboard();
@@ -2038,7 +2101,7 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
             final String sendingComment = comment;
             final byte[] sendingCommentPublicKey = comment_encrypted ? getPublicKey() : null;
             final boolean sendingCommentEncrypted = sendingCommentPublicKey != null;
-            if (wallet.isGaslessAvailable()) {
+            if (gasless) {
                 final TL_wallet.walletTransaction transaction = new TL_wallet.walletTransaction();
                 transaction.peer = GramWallet.createRecipientPeer(recipientUser, recipientAddress, recipientDomain);
                 transaction.comment = sendingComment;
@@ -2048,7 +2111,7 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
                 transaction.gasless = true;
                 transaction.amount = amount;
                 AndroidUtilities.hideKeyboard(amountEdit);
-                WalletActivity.openTransactionSheet(getContext(), getCurrentAccount(), transaction, (comment, comment_encrypted, done) -> {
+                WalletActivity.openTransactionSheet(getContext(), wallet, transaction, (comment, comment_encrypted, done) -> {
                     wallet.send(recipientUser, recipientAddress, amount, comment, comment_encrypted ? getPublicKey() : null, recipientDomain, error2 -> {
                         // a closed passcode or password request too: the sheet takes its button back (and shows nothing)
                         done.run(error2);
@@ -2065,9 +2128,11 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
                 AndroidUtilities.runOnUIThread(() -> sendButton.setLoading(false), 1000);
             } else {
                 wallet.emulateSend(recipientAddress, amount, sendingComment, sendingCommentPublicKey, (transaction, error) -> {
-                    if (error != null) {
+                    if (error != null || transaction == null || transaction.fee < 0
+                            || transaction.fee > wallet.getBalance() - amount
+                            || !TextUtils.equals(source, wallet.getAddress())) {
                         sendButton.setLoading(false);
-                        BulletinFactory.of(this).showForError(error);
+                        BulletinFactory.of(this).showForError(error != null ? error : "WALLET_FEE_UNAVAILABLE");
                         return;
                     }
                     transaction.peer = GramWallet.createRecipientPeer(recipientUser, recipientAddress, recipientDomain);
@@ -2075,7 +2140,11 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
                     transaction.comment_encrypted = sendingCommentEncrypted;
                     transaction.date = getConnectionsManager().getCurrentTime();
                     AndroidUtilities.hideKeyboard(amountEdit);
-                    WalletActivity.openTransactionSheet(getContext(), getCurrentAccount(), transaction, (comment, comment_encrypted, done) -> {
+                    WalletActivity.openTransactionSheet(getContext(), wallet, transaction, (comment, comment_encrypted, done) -> {
+                        if (!TextUtils.equals(source, wallet.getAddress())) {
+                            done.run("WALLET_CHANGED");
+                            return;
+                        }
                         wallet.send(recipientUser, recipientAddress, amount, comment, comment_encrypted ? getPublicKey() : null, recipientDomain, error2 -> {
                             done.run(error2);
                             if (GramWallet.isCancelled(error2)) return;
@@ -2201,13 +2270,15 @@ public class WalletSendEnterAmount extends UniversalFragment implements Notifica
         if (balanceView == null) {
             return;
         }
-        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        final GramWallet wallet = boundWallet;
         balanceView.setText(LocaleController.formatSpannable(R.string.WalletBalanceAmount, GramWallet.formatGramsBalanceWithUnit(wallet.getBalance(), false)));
-        hasEnteredAmount |= amountEdit != null && !TextUtils.isEmpty(amountEdit.getText());
-        final boolean showFee = !(wallet.isGaslessAvailable() && !GramWallet.addressEquals(wallet.getAddress(), getAddress())) && hasEnteredAmount;
+        final boolean showFee = feeAmount > 0;
+        feeView.setClickable(showFee && feeFailed);
         if (showFee) {
             if (fee >= 0) {
                 feeView.setText(LocaleController.formatSpannable(R.string.WalletNetworkFeeAmount, GramWallet.formatGramsWithUnit(fee)));
+            } else if (feeFailed) {
+                feeView.setText(getString(R.string.WalletNetworkFeeRetry));
             } else {
                 feeView.setText(LocaleController.formatSpannable(R.string.WalletNetworkFeeAmount, feeViewLoading));
             }

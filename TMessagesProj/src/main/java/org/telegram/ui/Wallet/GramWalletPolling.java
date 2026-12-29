@@ -131,7 +131,7 @@ public class GramWalletPolling {
         final TL_toncenter.performApiRequest request = new TL_toncenter.performApiRequest();
         request.endpoint = "/api/v3/traces";
         request.query = "msg_hash=" + Uri.encode(messageHash) + "&include_actions=false";
-        chainRequestId = connections().sendRequestTyped(request, AndroidUtilities::runOnUIThread, (response, error) -> {
+        chainRequestId = connections().sendRequestTyped(WalletNetwork.request(WalletEngine2.isTestnetAddress(walletAddress), request), AndroidUtilities::runOnUIThread, (response, error) -> {
             if (!running || chainGeneration != requestGeneration) return;
             chainRequestId = -1;
             boolean handled = false;
@@ -204,7 +204,7 @@ public class GramWalletPolling {
         final TL_wallet.getTransactionsByMsgHash request = new TL_wallet.getTransactionsByMsgHash();
         request.msg_hash.add(messageHash);
         AndroidUtilities.runOnUIThread(timeout, REQUEST_TIMEOUT_MS);
-        requestId = connections().sendRequestTyped(request, AndroidUtilities::runOnUIThread, (result, error) -> {
+        requestId = connections().sendRequestTyped(WalletNetwork.request(WalletEngine2.isTestnetAddress(walletAddress), request), AndroidUtilities::runOnUIThread, (result, error) -> {
             if (!running || generation != requestGeneration) return;
             requestId = -1;
             AndroidUtilities.cancelRunOnUIThread(timeout);
